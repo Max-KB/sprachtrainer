@@ -1,0 +1,10 @@
+{
+ "version": "6.2.0",
+ "build": "2026-09-19 21:46",
+ "file": "bundle.enc",
+ "bytes": 164071,
+ "enc": "A256GCM",
+ "kid": "129d75d6",
+ "sha256": "62da694a545a1052d10cd17664912f5ae6dee5d35824d47288755c1be01cef6b",
+ "notes": "Encrypted Sprachtrainer bundle. Useless without the owner's key."
+}

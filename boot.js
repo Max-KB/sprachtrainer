@@ -3,8 +3,11 @@
    This public shell carries no course content and no personal data.
    1. registers the service worker (the shell itself works offline)
    2. asks for a Microsoft sign-in (Max's tenant only — the Entra app is single-tenant)
-   3. loads the app bundle from OneDrive · Apps/Sprachtrainer (cached in IndexedDB,
-      so later starts work offline) and offers newer bundles when they appear
+   3. loads the app bundle: the ENCRYPTED copy published next to this shell
+      (bundle.enc + manifest.json, AES-256-GCM) is decrypted with the key that
+      lives only in OneDrive · Apps/Sprachtrainer/key.json; OneDrive's own
+      bundle.gz / bundle.json remain the fallback. Cached in IndexedDB, so later
+      starts work offline; newer versions are offered with a reload banner.
    4. keeps progress in the same OneDrive folder
    The app itself never talks to Graph: it only sees window.NW_HOST.
    ============================================================ */
@@ -15,7 +18,9 @@
     tenantId:"ab68f6c8-27b1-4b12-a200-f450b3cd041e",
     scopes:["Files.ReadWrite","User.Read"],
     folder:"Apps/Sprachtrainer",
-    shell:"6.0.0"
+    shell:"6.2.0",
+    siteManifest:"manifest.json",
+    siteBundle:"bundle.enc"
   };
   var GRAPH="https://graph.microsoft.com/v1.0/me/drive/root:/"+CFG.folder;
   function say(t){ try{ var el=document.getElementById("splashMsg"); if(el) el.textContent=t; }catch(e){} }
@@ -179,8 +184,64 @@
     var stream=new Blob([buf]).stream().pipeThrough(ds);
     return new Response(stream).text();
   }
+  /* ---------- the encrypted bundle on this site, the key in OneDrive ---------- */
+  var KEY=null;   /* {kid, cryptoKey} */
+  function b64bytes(b64){ var bin=atob(b64), u=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) u[i]=bin.charCodeAt(i); return u; }
+  async function kidOf(raw){ var h=await crypto.subtle.digest("SHA-256", raw); return Array.prototype.map.call(new Uint8Array(h).slice(0,4), function(b){ return ("0"+b.toString(16)).slice(-2); }).join(""); }
+  async function importKey(rawB64){
+    var raw=b64bytes(rawB64); if(raw.length!==32) throw new Error("key length");
+    var ck=await crypto.subtle.importKey("raw", raw, {name:"AES-GCM"}, false, ["decrypt"]);
+    return {kid:await kidOf(raw), cryptoKey:ck};
+  }
+  /* memory → IndexedDB → OneDrive; `wantKid` forces a fresh read when the cached key is not the one the manifest names */
+  async function getKey(wantKid){
+    if(KEY && (!wantKid || KEY.kid===wantKid)) return KEY;
+    var cached=await kvGet("key");
+    if(cached && cached.k){ try{ var k1=await importKey(cached.k); if(!wantKid || k1.kid===wantKid){ KEY=k1; return KEY; } }catch(e){} }
+    var m=await gmeta("key.json"); if(!m) return null;
+    var doc=JSON.parse(await gdownload(m,"key.json")); if(!doc || !doc.k) return null;
+    var k2=await importKey(doc.k);
+    await kvSet("key", {k:doc.k, kid:k2.kid, at:Date.now()});
+    KEY=k2; return KEY;
+  }
+  async function siteManifest(){
+    try{
+      var r=await fetch("./"+CFG.siteManifest+"?t="+Date.now(), {cache:"no-store"});
+      if(!r.ok) return null;
+      var man=await r.json(); return (man && man.version && man.file)?man:null;
+    }catch(e){ return null; }
+  }
+  async function decryptBundle(buf, wantKid){
+    var u=new Uint8Array(buf);
+    if(u.length<4+12+16 || String.fromCharCode(u[0],u[1],u[2],u[3])!=="NWE1") throw new Error("bundle.enc: unexpected format");
+    var key=await getKey(wantKid); if(!key){ var e=new Error("no key"); e.code="nokey"; throw e; }
+    var iv=u.slice(4,16), body=u.slice(16);
+    var plain;
+    try{ plain=await crypto.subtle.decrypt({name:"AES-GCM", iv:iv}, key.cryptoKey, body); }
+    catch(e1){
+      /* a rotated key: read it again from OneDrive once */
+      if(!wantKid || key.kid===wantKid){ var e2=new Error("bundle.enc: decrypt failed"); e2.code="decrypt"; throw e2; }
+      KEY=null; await kvDel("key"); key=await getKey(wantKid); if(!key) throw e1;
+      plain=await crypto.subtle.decrypt({name:"AES-GCM", iv:iv}, key.cryptoKey, body);
+    }
+    var txt=await gunzipText(plain);
+    var b=JSON.parse(txt);
+    return validBundle(b)?b:null;
+  }
+  async function fetchSiteBundle(man){
+    if(typeof DecompressionStream!=="function" || !(window.crypto && crypto.subtle)) return null;
+    man=man||await siteManifest(); if(!man) return null;
+    var r=await fetch("./"+man.file+"?v="+encodeURIComponent(man.version), {cache:"no-store"});
+    if(!r.ok) throw new Error("bundle.enc HTTP "+r.status);
+    var b=await decryptBundle(await r.arrayBuffer(), man.kid||null);
+    if(!b || (man.version && b.version!==man.version)) return null;
+    return b;
+  }
   async function fetchBundle(){
-    /* the compressed bundle first (a fifth of the size), the plain one as fallback */
+    /* 1) the encrypted copy next to this shell, unlocked with the OneDrive key */
+    try{ var sb=await fetchSiteBundle(null); if(sb) return sb; }
+    catch(e){ console.warn("site bundle", e); if(e && e.code==="signin") throw e; }
+    /* 2) OneDrive itself — the compressed bundle first (a fifth of the size), the plain one as fallback */
     if(typeof DecompressionStream==="function"){
       try{
         var gm=await gmeta("bundle.gz");
@@ -191,19 +252,34 @@
     var b=JSON.parse(await gdownload(bm,"bundle.json"));
     return validBundle(b)?b:null;
   }
+  var CHECKING=false;
   async function checkUpdate(){
+    if(CHECKING) return null; CHECKING=true;
     try{
       if(status!=="ok" || !navigator.onLine) return null;
-      var m=await gmeta("manifest.json"); if(!m) return null;
-      var man=JSON.parse(await gdownload(m,"manifest.json"));
-      var have=(CURRENT&&CURRENT.version)||"0";
-      if(!man || !man.version || !newer(man.version, have)) return null;
-      var b=await fetchBundle();
-      if(!b || b.version!==man.version) return null;
+      var have=(CURRENT&&CURRENT.version)||"0", b=null;
+      /* the site's encrypted copy first */
+      var sm=await siteManifest();
+      if(sm && newer(sm.version, have)){
+        try{ b=await fetchSiteBundle(sm); }catch(e){ console.warn("site update", e); }
+      }
+      /* then OneDrive (manual drops, the artifact's courier) */
+      if(!b){
+        var m=await gmeta("manifest.json"); if(!m) return null;
+        var man=JSON.parse(await gdownload(m,"manifest.json"));
+        if(!man || !man.version || !newer(man.version, have)) return null;
+        if(typeof DecompressionStream==="function"){
+          try{ var gm=await gmeta("bundle.gz"); if(gm){ var bz=JSON.parse(await gunzipText(await gdownloadBytes(gm,"bundle.gz"))); if(validBundle(bz)) b=bz; } }catch(e){ console.warn("bundle.gz", e); }
+        }
+        if(!b){ var bm=await gmeta("bundle.json"); if(bm){ var bj=JSON.parse(await gdownload(bm,"bundle.json")); if(validBundle(bj)) b=bj; } }
+        if(!b || b.version!==man.version) return null;
+      }
+      if(!newer(b.version, have)) return null;
       await kvSet("bundle", b);
       showUpdate(b.version);
       return {version:b.version};
     }catch(e){ console.warn("update check", e); return null; }
+    finally{ CHECKING=false; }
   }
   function gate(msg){
     splash('<div class="logo">A2</div><h1>Sprachtrainer</h1><p id="splashMsg">'+msg+'</p>'+
@@ -222,10 +298,10 @@
       else { gate(b?"Bitte erneut anmelden.":"Einmal anmelden — danach läuft die App auch offline."); return; }
     }
     if(!b){
-      say("Lade die App aus OneDrive…");
+      say("Lade die App…");
       try{ b=await fetchBundle(); }
       catch(e){ console.warn(e); gate(e&&e.code==="signin"?"Bitte anmelden.":"OneDrive nicht erreichbar. Bitte einmal online öffnen."); return; }
-      if(!b){ splash('<div class="logo">A2</div><h1>Sprachtrainer</h1><p>In OneDrive · Apps/Sprachtrainer liegt noch keine App-Version. Claude legt sie dort ab — danach diese Seite neu laden.</p><button class="sbtn" onclick="location.reload()">Neu laden</button>'); return; }
+      if(!b){ splash('<div class="logo">A2</div><h1>Sprachtrainer</h1><p>Keine App-Version gefunden — weder hier (verschlüsselt, Schlüssel in OneDrive · Apps/Sprachtrainer/key.json) noch in OneDrive selbst. Bitte einmal online öffnen oder Claude fragen.</p><button class="sbtn" onclick="location.reload()">Neu laden</button>'); return; }
       await kvSet("bundle", b);
     }
     try{ mount(b); }
