@@ -1,10 +1,69 @@
 {
- "version": "6.3.0",
- "build": "2026-10-01 08:39",
+ "version": "7.0.0",
+ "build": "2026-12-22 09:18",
  "file": "bundle.enc",
- "bytes": 169030,
+ "bytes": 677234,
  "enc": "A256GCM",
  "kid": "129d75d6",
- "sha256": "906fc36127e8e613d67394634af777aa4a94f1883059d072143e54a7f7092b61",
- "notes": "Encrypted Sprachtrainer bundle. Useless without the owner's key."
+ "sha256": "39b4b6cc2799bf94d95db960b5de1d6f7e845161919df7e39a50a6cf4d30340c",
+ "packs": {
+  "a1": {
+   "files": [
+    "audio-a1.enc"
+   ],
+   "bytes": 3513971,
+   "sha256": "d01bd03c7d9a56ad15630a8a021d06948c659c68182b64c2a9c8f2e5ca2836fb",
+   "v": "108a958e16"
+  },
+  "a2": {
+   "files": [
+    "audio-a2.enc",
+    "audio-a2-2.enc"
+   ],
+   "bytes": 9212235,
+   "sha256": "2f6757effe5382a77eb22df7cd0e4a4f2592d8cb2ea698063b772234abbc3fb2",
+   "v": "8c02f4509c"
+  },
+  "b1": {
+   "files": [
+    "audio-b1.enc",
+    "audio-b1-2.enc"
+   ],
+   "bytes": 10836715,
+   "sha256": "8f17a5fa5aba55f625108d28cc890c4b647397d8b6b609f457d44a6061865e65",
+   "v": "b282bdcd24"
+  },
+  "b2": {
+   "files": [
+    "audio-b2.enc"
+   ],
+   "bytes": 8648191,
+   "sha256": "79a79b3a03cdb7dc19a4ef83fbf43c5f36b8f3700bb7e0a46a0cdac4fb3a1515",
+   "v": "d5b4bcf713"
+  },
+  "c1": {
+   "files": [
+    "audio-c1.enc"
+   ],
+   "bytes": 6659449,
+   "sha256": "17037c4ef81830cdb999a0cbbeb0520b6dbcde9ee3ef841eb8ae23d57c3493c8",
+   "v": "ce822d93eb"
+  },
+  "en": {
+   "files": [
+    "audio-en.enc"
+   ],
+   "bytes": 4846048,
+   "sha256": "403a2f48c800ef425daeaf50eeb69536335e1a4b848d9df3f0ba67e52bb6921e",
+   "v": "5ab1902752"
+  },
+  "x": {
+   "files": [
+    "audio-x.enc"
+   ],
+   "bytes": 2126674,
+   "sha256": "804a13ca96b83202d9a5e0370c2174c898acdf5aea4bcc958be3d358f6fcb7d9",
+   "v": "6582b61c13"
+  }
+ }
 }

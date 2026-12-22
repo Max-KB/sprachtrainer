@@ -20,7 +20,7 @@
     tenantId:"ab68f6c8-27b1-4b12-a200-f450b3cd041e",
     scopes:["Files.ReadWrite","User.Read"],
     folder:"Apps/Sprachtrainer",
-    shell:"7.0.0",
+    shell:"7.0.1",
     siteManifest:"manifest.json",
     siteBundle:"bundle.enc"
   };
@@ -65,7 +65,7 @@
         system:{allowNativeBroker:false}
       });
       await pca.initialize();
-      var res=null; try{ res=await pca.handleRedirectPromise(); }catch(e){ console.warn("redirect", e); }
+      var res=null; try{ res=await pca.handleRedirectPromise(); }catch(e){ console.warn("redirect", e); } restoreSearch();
       account=(res&&res.account)||pca.getActiveAccount()||(pca.getAllAccounts()[0])||null;
       if(account) pca.setActiveAccount(account);
       setStatus(account?"ok":"signin");
@@ -80,7 +80,7 @@
     }catch(e){
       var code=(e&&e.errorCode)||"";
       if((window.msal && e instanceof msal.InteractionRequiredAuthError) || /interaction_required|login_required|consent_required|no_tokens_found|monitor_window_timeout/.test(code)){
-        setStatus("signin"); var e2=new Error("sign in"); e2.code="signin"; throw e2;
+        setStatus("signin"); quietSignIn(); var e2=new Error("sign in"); e2.code="signin"; throw e2;
       }
       throw e;
     }
@@ -140,7 +140,22 @@
     shared:async function(){ var t=await kvGet("shared"); if(t!==undefined) await kvDel("shared"); return t||""; }
   };
   window.NW_HOST=HOST;
-  function signIn(){ if(!pca) return; pca.loginRedirect({scopes:CFG.scopes, prompt:"select_account"}).catch(function(e){ console.warn(e); say("Anmeldung fehlgeschlagen: "+(e&&e.errorCode||e)); }); }
+  /* one tap: with a known account Microsoft usually answers without asking anything */
+  function signIn(){
+    if(!pca) return; var q={scopes:CFG.scopes}; if(account && account.username) q.loginHint=account.username; else q.prompt="select_account";
+    pca.loginRedirect(q).catch(function(e){ console.warn(e); say("Anmeldung fehlgeschlagen: "+(e&&e.errorCode||e)); });
+  }
+  /* After a day without use the browser's token has run out. Right after the start, before the first touch,
+     try once to renew it with prompt=none: Microsoft either confirms silently or sends us straight back. */
+  var TOUCHED=false; ["pointerdown","keydown"].forEach(function(n){ addEventListener(n, function(){ TOUCHED=true; }, {capture:true, once:true}); });
+  function quietSignIn(){
+    try{
+      if(TOUCHED || !pca || !account || !account.username || !navigator.onLine || document.hidden || performance.now()>12000 || sessionStorage.getItem("nwquiet")) return;
+      sessionStorage.setItem("nwquiet","1"); if(location.search) sessionStorage.setItem("nwsearch", location.search);
+      pca.loginRedirect({scopes:CFG.scopes, loginHint:account.username, prompt:"none"}).catch(function(e){ console.warn("quiet sign-in", e); });
+    }catch(e){}
+  }
+  function restoreSearch(){ try{ var q=sessionStorage.getItem("nwsearch"); if(q && !location.search){ sessionStorage.removeItem("nwsearch"); history.replaceState(null,"",location.pathname+q); } }catch(e){} }
   /* test hook — only on a local test origin, never on the published site */
   if(/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && /nwtest=1/.test(location.search)){
     window.NW_TESTHOOK={fakeSignIn:function(){ try{ localStorage.setItem("nwtest_fake","1"); }catch(e){} account={username:"test@local", name:"Test"}; pca={acquireTokenSilent:async function(){ return {accessToken:"fake"}; }, loginRedirect:async function(){ window.__loginRedirect=true; }, logoutRedirect:async function(){}}; setStatus("ok"); },
@@ -303,7 +318,8 @@
   async function checkUpdate(){
     if(CHECKING) return null; CHECKING=true;
     try{
-      if(status!=="ok" || !navigator.onLine) return null;
+      if(!navigator.onLine) return null;
+      var signed=status==="ok"; /* the site's copy needs only the key, which this device already has */
       var have=(CURRENT&&CURRENT.version)||"0", b=null;
       /* the site's encrypted copy first */
       var sm=await siteManifest();
@@ -312,6 +328,7 @@
       }
       /* then OneDrive (manual drops, the artifact's courier) */
       if(!b){
+        if(!signed) return null;
         var m=await gmeta("manifest.json"); if(!m) return null;
         var man=JSON.parse(await gdownload(m,"manifest.json"));
         if(!man || !man.version || !newer(man.version, have)) return null;

@@ -1,6 +1,6 @@
 /* Sprachtrainer service worker — the shell is always available offline; the app bundle lives in IndexedDB.
    Everything that talks to Microsoft (login, Graph) bypasses the worker. */
-var VERSION="shell-7.0.0";
+var VERSION="shell-7.0.1";
 var PRECACHE=["./","./index.html","./boot.js","./msal-browser.min.js","./manifest.webmanifest",
               "./icon-192.png","./icon-512.png","./maskable-512.png","./favicon.svg"];
 self.addEventListener("install", function(e){
