@@ -1,7 +1,7 @@
 {
-  "name": "Sprachtrainer · Netzwerk A2",
+  "name": "Sprachtrainer",
   "short_name": "Sprachtrainer",
-  "description": "Deutsch A2 — Netzwerk neu A2, Tag für Tag.",
+  "description": "Deutsch von A1 bis C1, offline und online.",
   "lang": "de",
   "start_url": "./",
   "scope": "./",
@@ -10,8 +10,67 @@
   "background_color": "#0b1020",
   "theme_color": "#0b1020",
   "icons": [
-    {"src": "icon-192.png", "sizes": "192x192", "type": "image/png"},
-    {"src": "icon-512.png", "sizes": "512x512", "type": "image/png"},
-    {"src": "maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
-  ]
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "5 Minuten üben",
+      "short_name": "5 Minuten",
+      "url": "./?go=5",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Zuhören",
+      "url": "./?go=listen",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Wort merken",
+      "url": "./?go=word",
+      "icons": [
+        {
+          "src": "icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ],
+  "share_target": {
+    "action": "./share",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "title",
+      "text": "text",
+      "url": "url"
+    }
+  }
 }

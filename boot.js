@@ -9,6 +9,8 @@
       bundle.gz / bundle.json remain the fallback. Cached in IndexedDB, so later
       starts work offline; newer versions are offered with a reload banner.
    4. keeps progress in the same OneDrive folder
+   5. audio packs (audio-*.enc) are encrypted with the same key, stored as they come
+      in IndexedDB and decrypted only when the app opens them
    The app itself never talks to Graph: it only sees window.NW_HOST.
    ============================================================ */
 (function(){
@@ -18,7 +20,7 @@
     tenantId:"ab68f6c8-27b1-4b12-a200-f450b3cd041e",
     scopes:["Files.ReadWrite","User.Read"],
     folder:"Apps/Sprachtrainer",
-    shell:"6.2.0",
+    shell:"7.0.0",
     siteManifest:"manifest.json",
     siteBundle:"bundle.enc"
   };
@@ -41,6 +43,7 @@
   }
   function kvGet(k){ return idb().then(function(db){ return new Promise(function(res,rej){ var t=db.transaction("kv","readonly").objectStore("kv").get(k); t.onsuccess=function(){res(t.result);}; t.onerror=function(){rej(t.error);}; }); }).catch(function(){ return undefined; }); }
   function kvSet(k,v){ return idb().then(function(db){ return new Promise(function(res,rej){ var t=db.transaction("kv","readwrite"); t.objectStore("kv").put(v,k); t.oncomplete=function(){res(true);}; t.onerror=function(){rej(t.error);}; }); }).catch(function(){ return false; }); }
+  function kvHas(k){ return idb().then(function(db){ return new Promise(function(res){ var t=db.transaction("kv","readonly").objectStore("kv").count(k); t.onsuccess=function(){res(t.result>0);}; t.onerror=function(){res(false);}; }); }).catch(function(){ return false; }); }
   function kvDel(k){ return idb().then(function(db){ return new Promise(function(res){ var t=db.transaction("kv","readwrite"); t.objectStore("kv").delete(k); t.oncomplete=function(){res(true);}; t.onerror=function(){res(false);}; }); }).catch(function(){ return false; }); }
 
   /* ---------- service worker ---------- */
@@ -132,7 +135,9 @@
       if(text.length>60000) return;   /* keepalive bodies are capped at 64 KB */
       gput("progress.json", text, o&&o.etag, true).catch(function(){});
     },
-    checkUpdate:checkUpdate
+    checkUpdate:checkUpdate,
+    pack:packOpen, packs:packList, packDel:function(n){ return kvDel("pack:"+n); },
+    shared:async function(){ var t=await kvGet("shared"); if(t!==undefined) await kvDel("shared"); return t||""; }
   };
   window.NW_HOST=HOST;
   function signIn(){ if(!pca) return; pca.loginRedirect({scopes:CFG.scopes, prompt:"select_account"}).catch(function(e){ console.warn(e); say("Anmeldung fehlgeschlagen: "+(e&&e.errorCode||e)); }); }
@@ -211,22 +216,64 @@
       var man=await r.json(); return (man && man.version && man.file)?man:null;
     }catch(e){ return null; }
   }
-  async function decryptBundle(buf, wantKid){
+  /* "NWE1" | iv(12) | AES-256-GCM ciphertext+tag → plain bytes; anything altered on the way is rejected */
+  async function decryptBytes(buf, wantKid){
     var u=new Uint8Array(buf);
-    if(u.length<4+12+16 || String.fromCharCode(u[0],u[1],u[2],u[3])!=="NWE1") throw new Error("bundle.enc: unexpected format");
+    if(u.length<4+12+16 || String.fromCharCode(u[0],u[1],u[2],u[3])!=="NWE1") throw new Error("unexpected format");
     var key=await getKey(wantKid); if(!key){ var e=new Error("no key"); e.code="nokey"; throw e; }
-    var iv=u.slice(4,16), body=u.slice(16);
-    var plain;
-    try{ plain=await crypto.subtle.decrypt({name:"AES-GCM", iv:iv}, key.cryptoKey, body); }
+    var iv=u.slice(4,16), body=u.subarray(16);
+    try{ return await crypto.subtle.decrypt({name:"AES-GCM", iv:iv}, key.cryptoKey, body); }
     catch(e1){
       /* a rotated key: read it again from OneDrive once */
-      if(!wantKid || key.kid===wantKid){ var e2=new Error("bundle.enc: decrypt failed"); e2.code="decrypt"; throw e2; }
+      if(!wantKid || key.kid===wantKid){ var e2=new Error("decrypt failed"); e2.code="decrypt"; throw e2; }
       KEY=null; await kvDel("key"); key=await getKey(wantKid); if(!key) throw e1;
-      plain=await crypto.subtle.decrypt({name:"AES-GCM", iv:iv}, key.cryptoKey, body);
+      return crypto.subtle.decrypt({name:"AES-GCM", iv:iv}, key.cryptoKey, body);
     }
-    var txt=await gunzipText(plain);
-    var b=JSON.parse(txt);
+  }
+  async function decryptBundle(buf, wantKid){
+    var b=JSON.parse(await gunzipText(await decryptBytes(buf, wantKid)));
     return validBundle(b)?b:null;
+  }
+  /* ---------- audio packs ---------- */
+  var PMAN=null, PMAN_AT=0;
+  async function packMan(net){
+    if(net && navigator.onLine && Date.now()-PMAN_AT>600000){
+      var man=await siteManifest();
+      if(man && man.packs){ PMAN={kid:man.kid||null, packs:man.packs}; PMAN_AT=Date.now(); await kvSet("packman", PMAN); }
+    }
+    if(!PMAN) PMAN=(await kvGet("packman"))||null;
+    return PMAN;
+  }
+  function safeName(f){ return /^audio-[a-z0-9-]+\.enc$/.test(f); }
+  /* o.net: may download · o.store: only put it on the device, do not open it */
+  async function packOpen(name, o){
+    o=o||{}; var rec=await kvGet("pack:"+name), man=await packMan(o.net), info=man&&man.packs[name], plain=null;
+    if(rec && (!o.net || !info || info.v===rec.v)){
+      if(o.store) return true;
+      try{ return await decryptBytes(rec.buf, rec.kid); }
+      catch(e){ if(e && e.code==="decrypt") await kvDel("pack:"+name); if(!o.net) throw e; }
+    }
+    if(!o.net || !info || !info.files || !info.files.length || !info.files.every(safeName)) return null;
+    try{
+      var parts=[], len=0;
+      for(var i=0;i<info.files.length;i++){
+        var r=await fetch("./"+info.files[i]+"?v="+encodeURIComponent(info.v), {cache:"no-store"});
+        if(!r.ok) throw new Error(info.files[i]+" HTTP "+r.status);
+        var b=new Uint8Array(await r.arrayBuffer()); parts.push(b); len+=b.length;
+      }
+      var all=new Uint8Array(len), at=0; parts.forEach(function(p){ all.set(p,at); at+=p.length; });
+      var buf=all.buffer; parts=null; plain=await decryptBytes(buf, man.kid);
+      await kvSet("pack:"+name, {v:info.v, kid:man.kid, buf:buf});
+      return o.store?true:plain;
+    }catch(e){
+      if(rec && !o.store) return decryptBytes(rec.buf, rec.kid);   /* an older copy is better than none */
+      throw e;
+    }
+  }
+  async function packList(){
+    var man=await packMan(true), out={}, names=man?Object.keys(man.packs):[];
+    for(var i=0;i<names.length;i++) out[names[i]]={bytes:man.packs[names[i]].bytes, have:await kvHas("pack:"+names[i])};
+    return out;
   }
   async function fetchSiteBundle(man){
     if(typeof DecompressionStream!=="function" || !(window.crypto && crypto.subtle)) return null;
@@ -282,7 +329,7 @@
     finally{ CHECKING=false; }
   }
   function gate(msg){
-    splash('<div class="logo">A2</div><h1>Sprachtrainer</h1><p id="splashMsg">'+msg+'</p>'+
+    splash('<div class="logo">ß</div><h1>Sprachtrainer</h1><p id="splashMsg">'+msg+'</p>'+
       '<button class="sbtn" id="signInBtn">Mit Microsoft anmelden</button>'+
       '<p class="fine">Nur für das Konto von Max Kaplan. Fortschritt und Inhalte liegen in deinem OneDrive.</p>');
     var b=document.getElementById("signInBtn"); if(b) b.onclick=signIn;
@@ -301,16 +348,18 @@
       say("Lade die App…");
       try{ b=await fetchBundle(); }
       catch(e){ console.warn(e); gate(e&&e.code==="signin"?"Bitte anmelden.":"OneDrive nicht erreichbar. Bitte einmal online öffnen."); return; }
-      if(!b){ splash('<div class="logo">A2</div><h1>Sprachtrainer</h1><p>Keine App-Version gefunden — weder hier (verschlüsselt, Schlüssel in OneDrive · Apps/Sprachtrainer/key.json) noch in OneDrive selbst. Bitte einmal online öffnen oder Claude fragen.</p><button class="sbtn" onclick="location.reload()">Neu laden</button>'); return; }
+      if(!b){ splash('<div class="logo">ß</div><h1>Sprachtrainer</h1><p>Keine App-Version gefunden — weder hier (verschlüsselt, Schlüssel in OneDrive · Apps/Sprachtrainer/key.json) noch in OneDrive selbst. Bitte einmal online öffnen oder Claude fragen.</p><button class="sbtn" onclick="location.reload()">Neu laden</button>'); return; }
       await kvSet("bundle", b);
     }
     try{ mount(b); }
     catch(e){
       console.error("mount failed", e);
       await kvDel("bundle");
-      splash('<div class="logo">A2</div><h1>Sprachtrainer</h1><p>Start fehlgeschlagen: '+String(e&&e.message).replace(/[<>&]/g,"")+'</p><button class="sbtn" onclick="location.reload()">Neu laden</button>');
+      splash('<div class="logo">ß</div><h1>Sprachtrainer</h1><p>Start fehlgeschlagen: '+String(e&&e.message).replace(/[<>&]/g,"")+'</p><button class="sbtn" onclick="location.reload()">Neu laden</button>');
       return;
     }
+    /* ask the browser not to clear the offline copy when space gets low (no dialog in Chrome) */
+    try{ if(navigator.storage && navigator.storage.persist && matchMedia("(display-mode: standalone)").matches) navigator.storage.persist().catch(function(){}); }catch(e){}
     setTimeout(checkUpdate, 4000);
     setInterval(checkUpdate, 30*60*1000);
     document.addEventListener("visibilitychange", function(){ if(!document.hidden) checkUpdate(); });
